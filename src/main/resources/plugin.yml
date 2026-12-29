@@ -1,0 +1,9 @@
+name: TimCaptcha
+version: 1.0
+main: com.timworld.captcha.TimCaptcha
+api-version: '1.21'
+description: Капча при входе - падение в пустоту и код на карте
+permissions:
+  timcaptcha.bypass:
+    description: Пропускать капчу
+    default: false
