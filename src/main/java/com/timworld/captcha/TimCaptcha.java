@@ -46,6 +46,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class TimCaptcha extends JavaPlugin implements Listener {
 
@@ -64,7 +65,11 @@ public class TimCaptcha extends JavaPlugin implements Listener {
         BukkitTask timeout;
     }
 
-    private final Map<UUID, Session> sessions = new HashMap<>();
+    private final Map<UUID, Session> sessions = new ConcurrentHashMap<>();
+
+    private static final Map<String, String> DEFAULTS = Map.of(
+            "actionbar", "&eНапишите в чат цифры с карты или &f/captcha КОД",
+            "wait-fall", "&7Подождите, сначала закончится падение...");
     private final Random rnd = new Random();
     private World captchaWorld;
     private MapView mapView;
@@ -106,6 +111,15 @@ public class TimCaptcha extends JavaPlugin implements Listener {
         mapView.setTrackingPosition(false);
 
         getServer().getPluginManager().registerEvents(this, this);
+        Bukkit.getScheduler().runTaskTimer(this, () -> {
+            for (UUID id : sessions.keySet()) {
+                Player pl = Bukkit.getPlayer(id);
+                Session ss = sessions.get(id);
+                if (pl != null && ss != null) {
+                    pl.sendActionBar(ss.stage == Stage.WAIT ? m("actionbar") : m("wait-fall"));
+                }
+            }
+        }, 20L, 20L);
         getLogger().info("TimCaptcha включён.");
     }
 
@@ -123,7 +137,7 @@ public class TimCaptcha extends JavaPlugin implements Listener {
     // ---------- вспомогательное ----------
 
     private Component m(String key) {
-        String text = getConfig().getString("messages." + key, key);
+        String text = getConfig().getString("messages." + key, DEFAULTS.getOrDefault(key, key));
         return LegacyComponentSerializer.legacyAmpersand().deserialize(text);
     }
 
@@ -152,6 +166,7 @@ public class TimCaptcha extends JavaPlugin implements Listener {
         s.oldSlot0 = p.getInventory().getItem(0);
         s.fallsNeeded = 1 + rnd.nextInt(Math.max(1, getConfig().getInt("max-falls", 3)));
         sessions.put(p.getUniqueId(), s);
+        getLogger().info("Капча началась для " + p.getName() + ", падений: " + s.fallsNeeded);
 
         p.setGameMode(GameMode.ADVENTURE);
         p.setFallDistance(0f);
@@ -174,6 +189,7 @@ public class TimCaptcha extends JavaPlugin implements Listener {
         p.setVelocity(new Vector(0, 0, 0));
         p.teleport(new Location(captchaWorld, 0.5, 101, 0.5));
         newCode(s);
+        getLogger().info("Игрок " + p.getName() + " приземлился, код: " + s.code);
         p.getInventory().setItem(0, mapItem());
         p.getInventory().setHeldItemSlot(0);
         p.sendMap(mapView);
@@ -293,19 +309,36 @@ public class TimCaptcha extends JavaPlugin implements Listener {
             return;
         }
         e.setCancelled(true);
-        if (s.stage != Stage.WAIT) {
-            return;
-        }
         String text = PlainTextComponentSerializer.plainText().serialize(e.message()).trim();
-        Bukkit.getScheduler().runTask(this, () -> check(p, s, text));
+        getLogger().info("Чат от " + p.getName() + " (стадия " + s.stage + "): " + text);
+        Bukkit.getScheduler().runTask(this, () -> {
+            if (s.stage != Stage.WAIT) {
+                p.sendMessage(m("wait-fall"));
+            } else {
+                check(p, s, text);
+            }
+        });
     }
 
     @EventHandler(priority = EventPriority.LOWEST)
     public void onCommand(PlayerCommandPreprocessEvent e) {
-        if (sessions.containsKey(e.getPlayer().getUniqueId())) {
-            e.setCancelled(true);
-            e.getPlayer().sendMessage(m("blocked-command"));
+        Player p = e.getPlayer();
+        Session s = sessions.get(p.getUniqueId());
+        if (s == null) {
+            return;
         }
+        e.setCancelled(true);
+        String[] parts = e.getMessage().trim().split("\\s+");
+        if (parts.length >= 2 && parts[0].equalsIgnoreCase("/captcha")) {
+            getLogger().info("Команда /captcha от " + p.getName() + " (стадия " + s.stage + ")");
+            if (s.stage == Stage.WAIT) {
+                check(p, s, parts[1]);
+            } else {
+                p.sendMessage(m("wait-fall"));
+            }
+            return;
+        }
+        p.sendMessage(m("blocked-command"));
     }
 
     @EventHandler
